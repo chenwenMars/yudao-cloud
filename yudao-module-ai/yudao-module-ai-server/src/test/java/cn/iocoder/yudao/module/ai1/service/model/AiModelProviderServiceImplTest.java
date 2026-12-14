@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.ai1.service.model;
 
+import cn.hutool.core.util.StrUtil;
 import cn.iocoder.yudao.framework.common.enums.CommonStatusEnum;
 import cn.iocoder.yudao.framework.common.exception.ServiceException;
 import cn.iocoder.yudao.framework.test.core.ut.BaseMockitoUnitTest;
@@ -11,12 +12,15 @@ import cn.iocoder.yudao.module.ai1.dal.dataobject.model.AiModelProviderDO;
 import cn.iocoder.yudao.module.ai1.enums.model.AiModelTypeEnum;
 import cn.iocoder.yudao.module.ai1.enums.model.AiPlatformEnum;
 import cn.iocoder.yudao.module.ai1.framework.ai.core.model.AiModelFactory;
+import java.io.OutputStream;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import cn.iocoder.yudao.module.ai1.dal.mysql.model.AiModelMapper;
 import cn.iocoder.yudao.module.ai1.dal.mysql.model.AiModelProviderMapper;
 import cn.iocoder.yudao.module.ai1.util.AiCommonUtils;
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.openai.core.http.Headers;
 import com.openai.errors.UnauthorizedException;
 import com.sun.net.httpserver.HttpServer;
@@ -26,6 +30,7 @@ import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.springframework.ai.chat.model.ChatModel;
 import org.springframework.ai.chat.prompt.Prompt;
+import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.ai.retry.NonTransientAiException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -35,6 +40,7 @@ import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 import static cn.iocoder.yudao.framework.test.core.util.AssertUtils.assertServiceException;
 import static cn.iocoder.yudao.module.ai1.enums.ErrorCodeConstants.*;
@@ -145,7 +151,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
         ArgumentCaptor<AiModelProviderDO> insertCaptor = ArgumentCaptor.forClass(AiModelProviderDO.class);
         verify(modelProviderMapper).insert(insertCaptor.capture());
         Map<String, String> created = insertCaptor.getValue().getHeaders();
-        assertEquals(List.of("X-Z", "X-A"), List.copyOf(created.keySet()));
+        assertEquals(ImmutableList.of("X-Z", "X-A"), ImmutableList.copyOf(created.keySet()));
         assertEquals("${AI_HEADER_TOKEN}", created.get("X-Z"));
         assertEquals("{session}", created.get("X-A"));
     }
@@ -175,7 +181,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     @Test
     public void testTestModelProvider_success() {
         // mock 数据
-        Map<String, String> headers = Map.of("X-App", "yudao", "X-Session", "{session}");
+        Map<String, String> headers = ImmutableMap.of("X-App", "yudao", "X-Session", "{session}");
         mockProvider("https://api.example.com/v1", API_KEY, headers);
         ChatModel chatModel = mock(ChatModel.class);
         when(modelFactory.getOrCreateChatModel(AiPlatformEnum.OPENAI, API_KEY, "https://api.example.com/v1",
@@ -187,13 +193,87 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
         assertTrue(result.getConnectable());
         assertEquals(200, result.getHttpCode());
         assertNotNull(result.getElapsedMs());
-        // 断言：不指定模型，使用 SDK 默认模型；不查询模型表
+        assertEquals("连通正常：对话调用成功（SDK 默认模型）", result.getMessage());
+        // 断言：按供应商查询启用的对话模型，没有时不指定模型，使用 SDK 默认模型
+        verify(modelMapper).selectFirstByProviderIdAndTypeAndStatus(eq(PROVIDER_ID),
+                eq(AiModelTypeEnum.CHAT.getType()), eq(CommonStatusEnum.ENABLE.getStatus()));
         ArgumentCaptor<Prompt> promptCaptor = ArgumentCaptor.forClass(Prompt.class);
         verify(chatModel).call(promptCaptor.capture());
         Prompt prompt = promptCaptor.getValue();
         assertEquals("hi", prompt.getContents());
         assertTrue(prompt.getOptions() == null || prompt.getOptions().getModel() == null);
-        verifyNoInteractions(modelMapper);
+    }
+
+    @Test
+    public void testTestModelProvider_enabledChatModel() {
+        // mock 数据
+        mockProvider("https://api.example.com/v1", API_KEY, null);
+        // mock 方法：供应商下启用的对话模型
+        mockEnabledChatModel("gpt-4o-mini");
+        ChatModel chatModel = mock(ChatModel.class);
+        when(modelFactory.getOrCreateChatModel(AiPlatformEnum.OPENAI, API_KEY, "https://api.example.com/v1",
+                null, null)).thenReturn(chatModel);
+
+        // 调用
+        AiModelProviderConnectRespVO result = modelProviderService.testModelProvider(PROVIDER_ID);
+        // 断言：提示带上实际使用的模型
+        assertTrue(result.getConnectable());
+        assertEquals(200, result.getHttpCode());
+        assertEquals("连通正常：对话调用成功（模型(gpt-4o-mini)）", result.getMessage());
+        // 断言：Prompt 带上选定的模型，ChatOptions 是平台自己的类型
+        ArgumentCaptor<Prompt> promptCaptor = ArgumentCaptor.forClass(Prompt.class);
+        verify(chatModel).call(promptCaptor.capture());
+        assertEquals("hi", promptCaptor.getValue().getContents());
+        OpenAiChatOptions options = assertInstanceOf(OpenAiChatOptions.class, promptCaptor.getValue().getOptions());
+        assertEquals("gpt-4o-mini", options.getModel());
+    }
+
+    @Test
+    public void testTestModelProvider_enabledChatModelAllPlatforms() {
+        // 准备参数：所有支持对话的平台
+        List<AiPlatformEnum> platforms = ImmutableList.of(AiPlatformEnum.ALIBABA, AiPlatformEnum.DEEPSEEK, AiPlatformEnum.BYTEDANCE,
+                AiPlatformEnum.TENCENT, AiPlatformEnum.SILICONFLOW, AiPlatformEnum.BAIDU, AiPlatformEnum.ZHIPU,
+                AiPlatformEnum.IFLYTEK, AiPlatformEnum.MINIMAX, AiPlatformEnum.MOONSHOT, AiPlatformEnum.BAICHUAN,
+                AiPlatformEnum.STEPFUN, AiPlatformEnum.XIAOMI, AiPlatformEnum.OPENAI, AiPlatformEnum.GEMINI,
+                AiPlatformEnum.GROK, AiPlatformEnum.AZURE, AiPlatformEnum.ANTHROPIC, AiPlatformEnum.OLLAMA);
+        for (AiPlatformEnum platform : platforms) {
+            // mock 方法
+            String modelName = "model-" + platform.getPlatform().toLowerCase();
+            when(modelProviderMapper.selectById(PROVIDER_ID)).thenReturn(new AiModelProviderDO().setId(PROVIDER_ID)
+                    .setPlatform(platform.getPlatform()).setApiKey(API_KEY));
+            mockEnabledChatModel(modelName);
+            ChatModel chatModel = mock(ChatModel.class);
+            when(modelFactory.getOrCreateChatModel(any(), any(), any(), any(), any())).thenReturn(chatModel);
+
+            // 调用
+            AiModelProviderConnectRespVO result = modelProviderService.testModelProvider(PROVIDER_ID);
+            // 断言：每个平台的 Prompt 都带上选定的模型
+            assertTrue(result.getConnectable(), platform.getPlatform());
+            assertEquals("连通正常：对话调用成功（模型(" + modelName + ")）", result.getMessage());
+            verify(modelFactory).getOrCreateChatModel(eq(platform), eq(API_KEY), isNull(), isNull(), isNull());
+            ArgumentCaptor<Prompt> promptCaptor = ArgumentCaptor.forClass(Prompt.class);
+            verify(chatModel).call(promptCaptor.capture());
+            assertNotNull(promptCaptor.getValue().getOptions(), platform.getPlatform());
+            assertEquals(modelName, promptCaptor.getValue().getOptions().getModel(), platform.getPlatform());
+        }
+    }
+
+    @Test
+    public void testTestModelProvider_enabledChatModelFail() {
+        // mock 数据
+        mockProvider("https://api.example.com/v1", API_KEY, null);
+        // mock 方法：选定的模型调用失败
+        mockEnabledChatModel("gpt-x");
+        ChatModel chatModel = mock(ChatModel.class);
+        when(modelFactory.getOrCreateChatModel(any(), any(), any(), any(), any())).thenReturn(chatModel);
+        when(chatModel.call(any(Prompt.class))).thenThrow(new NonTransientAiException("404 - model not found"));
+
+        // 调用
+        AiModelProviderConnectRespVO result = modelProviderService.testModelProvider(PROVIDER_ID);
+        // 断言：提示指向实际使用的模型，而不是 SDK 默认模型
+        assertFalse(result.getConnectable());
+        assertEquals(404, result.getHttpCode());
+        assertEquals("调用失败：HTTP 404，请检查服务地址、Header，以及模型(gpt-x)是否可用", result.getMessage());
     }
 
     @Test
@@ -206,7 +286,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
             mockProvider(baseUrl(server) + "/v1", API_KEY, null);
 
             // 调用，并断言
-            assertEquals(List.of("a", "b"), modelProviderService.getRemoteModelList(PROVIDER_ID));
+            assertEquals(ImmutableList.of("a", "b"), modelProviderService.getRemoteModelList(PROVIDER_ID));
             assertEquals(1, received.size());
         } finally {
             server.stop(0);
@@ -228,9 +308,9 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
         assertFalse(result.getConnectable());
         assertNull(result.getHttpCode());
         assertTrue(result.getMessage().contains("IllegalStateException"));
+        assertTrue(result.getMessage().contains("SDK 默认模型"));
         assertFalse(result.getMessage().contains(API_KEY));
         assertNotNull(result.getElapsedMs());
-        verifyNoInteractions(modelMapper);
     }
 
     @Test
@@ -249,13 +329,13 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
         HttpServer server = startModelsServer("/proxy/v1/models", received);
         try {
             // mock 数据：地址末尾带 /；拉取模型不属于会话，带 {session} 的 Header 不发出
-            mockProvider(baseUrl(server) + "/proxy/v1/", "synthetic-key", Map.of("X-App", "a\"b\\c", "X-Session", "{session}"));
+            mockProvider(baseUrl(server) + "/proxy/v1/", "synthetic-key", ImmutableMap.of("X-App", "a\"b\\c", "X-Session", "{session}"));
 
             // 调用
             List<String> models = modelProviderService.getRemoteModelList(PROVIDER_ID);
             // 断言
-            assertEquals(List.of("a", "b"), models);
-            assertEquals(List.of(Map.of("auth", "Bearer synthetic-key", "app", "a\"b\\c", "session", "null")), received);
+            assertEquals(ImmutableList.of("a", "b"), models);
+            assertEquals(ImmutableList.of(ImmutableMap.of("auth", "Bearer synthetic-key", "app", "a\"b\\c", "session", "null")), received);
         } finally {
             server.stop(0);
         }
@@ -265,7 +345,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     public void testTestModelProvider_failNotLeaked() {
         // 准备参数：上游错误、异常信息中带有密钥、Header 原文
         String secret = "synthetic-private-token";
-        mockProvider("https://api.example.com/v1", secret, Map.of("X-Token", secret));
+        mockProvider("https://api.example.com/v1", secret, ImmutableMap.of("X-Token", secret));
         ChatModel chatModel = mock(ChatModel.class);
         when(modelFactory.getOrCreateChatModel(any(), any(), any(), any(), any())).thenReturn(chatModel);
         when(chatModel.call(any(Prompt.class)))
@@ -278,7 +358,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
                         "Not Found", HttpHeaders.EMPTY, secret.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8)));
 
         // 调用，并断言：取到实际状态码，说明不含原文
-        for (int expectedCode : List.of(401, 401, 404)) {
+        for (int expectedCode : ImmutableList.of(401, 401, 404)) {
             AiModelProviderConnectRespVO result = modelProviderService.testModelProvider(PROVIDER_ID);
             assertFalse(result.getConnectable());
             assertEquals(expectedCode, result.getHttpCode());
@@ -290,7 +370,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     @Test
     public void testTestModelProvider_serviceException() {
         // mock 数据：平台不支持自定义 Header，创建客户端时报业务异常
-        mockProvider("https://api.example.com/v1", API_KEY, Map.of("X-App", "yudao"));
+        mockProvider("https://api.example.com/v1", API_KEY, ImmutableMap.of("X-App", "yudao"));
         when(modelFactory.getOrCreateChatModel(any(), any(), any(), any(), any()))
                 .thenThrow(new ServiceException(MODEL_PROVIDER_HEADERS_NOT_SUPPORTED.getCode(), "平台(OpenAI)不支持自定义 Header"));
 
@@ -304,7 +384,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     @Test
     public void testParseRemoteModelList() {
         // 调用，并断言过滤无效模型
-        assertEquals(List.of("gpt-4o", "qwen3"), AiModelProviderServiceImpl.parseRemoteModelList(
+        assertEquals(ImmutableList.of("gpt-4o", "qwen3"), AiModelProviderServiceImpl.parseRemoteModelList(
                 "{\"data\":[{\"id\":\"gpt-4o\"},{\"id\":\"\"},\"x\",{\"id\":\"qwen3\"}]}"));
         // 调用，并断言空列表
         assertTrue(AiModelProviderServiceImpl.parseRemoteModelList("{\"object\":\"list\"}").isEmpty());
@@ -318,10 +398,10 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     public void testImportRemoteModels_skipExisting() {
         // mock 数据：b 已存在
         mockProvider();
-        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(List.of(new AiModelDO().setModel("b")));
+        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(ImmutableList.of(new AiModelDO().setModel("b")));
         AiModelProviderImportModelsReqVO reqVO = new AiModelProviderImportModelsReqVO();
         reqVO.setProviderId(PROVIDER_ID);
-        reqVO.setModels(List.of("a", "b", "c", "a", " "));
+        reqVO.setModels(ImmutableList.of("a", "b", "c", "a", " "));
 
         // 调用
         int count = modelProviderService.importRemoteModelList(reqVO);
@@ -330,7 +410,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
         ArgumentCaptor<List<AiModelDO>> captor = ArgumentCaptor.forClass(List.class);
         verify(modelMapper).insertBatch(captor.capture());
         List<AiModelDO> list = captor.getValue();
-        assertEquals(List.of("a", "c"), list.stream().map(AiModelDO::getModel).toList());
+        assertEquals(ImmutableList.of("a", "c"), list.stream().map(AiModelDO::getModel).collect(Collectors.toList()));
         list.forEach(model -> {
             assertEquals(PROVIDER_ID, model.getProviderId());
             assertEquals(AiPlatformEnum.OPENAI.getPlatform(), model.getPlatform());
@@ -343,10 +423,10 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     public void testImportRemoteModels_allExists() {
         // mock 数据
         mockProvider();
-        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(List.of(new AiModelDO().setModel("a")));
+        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(ImmutableList.of(new AiModelDO().setModel("a")));
         AiModelProviderImportModelsReqVO reqVO = new AiModelProviderImportModelsReqVO();
         reqVO.setProviderId(PROVIDER_ID);
-        reqVO.setModels(List.of("a"));
+        reqVO.setModels(ImmutableList.of("a"));
 
         // 调用，并断言异常
         assertServiceException(() -> modelProviderService.importRemoteModelList(reqVO), MODEL_IMPORT_ALL_EXISTS);
@@ -368,7 +448,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     @Test
     public void testTestModelProvider_urlNotAllowed() {
         // 非 http(s) 的地址，不发起请求
-        for (String url : List.of("ftp://api.example.com/v1", "file:///etc/passwd")) {
+        for (String url : ImmutableList.of("ftp://api.example.com/v1", "file:///etc/passwd")) {
             when(modelProviderMapper.selectById(PROVIDER_ID)).thenReturn(new AiModelProviderDO().setId(PROVIDER_ID)
                     .setPlatform(AiPlatformEnum.OPENAI.getPlatform()).setUrl(url).setApiKey(API_KEY));
             assertErrorCode(() -> modelProviderService.testModelProvider(PROVIDER_ID), MODEL_PROVIDER_URL_NOT_ALLOWED);
@@ -386,7 +466,7 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
             when(modelProviderMapper.selectById(PROVIDER_ID)).thenReturn(new AiModelProviderDO().setId(PROVIDER_ID)
                     .setPlatform("Ollama").setUrl(baseUrl(server)).setApiKey(API_KEY));
 
-            assertEquals(List.of("a", "b"), modelProviderService.getRemoteModelList(PROVIDER_ID));
+            assertEquals(ImmutableList.of("a", "b"), modelProviderService.getRemoteModelList(PROVIDER_ID));
             assertEquals(1, received.size());
         } finally {
             server.stop(0);
@@ -396,25 +476,30 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     @Test
     public void testImportRemoteModels_longModelIdKept() {
         mockProvider();
-        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(List.of());
+        when(modelMapper.selectListByProviderId(PROVIDER_ID)).thenReturn(ImmutableList.of());
         // 服务层不校验长度：标识原样提交，名称取完整的模型标识，不截断
-        String longId = "m".repeat(101);
-        String nameLongId = "n".repeat(80);
+        String longId = StrUtil.repeat("m", 101);
+        String nameLongId = StrUtil.repeat("n", 80);
         AiModelProviderImportModelsReqVO reqVO = new AiModelProviderImportModelsReqVO();
         reqVO.setProviderId(PROVIDER_ID);
-        reqVO.setModels(List.of(longId, nameLongId));
+        reqVO.setModels(ImmutableList.of(longId, nameLongId));
 
         assertEquals(2, modelProviderService.importRemoteModelList(reqVO));
         ArgumentCaptor<List<AiModelDO>> captor = ArgumentCaptor.forClass(List.class);
         verify(modelMapper).insertBatch(captor.capture());
         List<AiModelDO> list = captor.getValue();
-        assertEquals(List.of(longId, nameLongId), list.stream().map(AiModelDO::getModel).toList());
-        assertEquals(List.of(longId, nameLongId), list.stream().map(AiModelDO::getName).toList());
+        assertEquals(ImmutableList.of(longId, nameLongId), list.stream().map(AiModelDO::getModel).collect(Collectors.toList()));
+        assertEquals(ImmutableList.of(longId, nameLongId), list.stream().map(AiModelDO::getName).collect(Collectors.toList()));
     }
 
     private void mockProvider() {
         when(modelProviderMapper.selectById(PROVIDER_ID)).thenReturn(new AiModelProviderDO().setId(PROVIDER_ID)
                 .setName("OpenAI").setPlatform(AiPlatformEnum.OPENAI.getPlatform()).setApiKey(API_KEY).setStatus(CommonStatusEnum.ENABLE.getStatus()));
+    }
+
+    private void mockEnabledChatModel(String model) {
+        when(modelMapper.selectFirstByProviderIdAndTypeAndStatus(eq(PROVIDER_ID), eq(AiModelTypeEnum.CHAT.getType()),
+                eq(CommonStatusEnum.ENABLE.getStatus()))).thenReturn(new AiModelDO().setModel(model));
     }
 
     private void mockProvider(String url, String apiKey, Map<String, String> headers) {
@@ -429,12 +514,12 @@ public class AiModelProviderServiceImplTest extends BaseMockitoUnitTest {
     private static HttpServer startModelsServer(String path, List<Map<String, String>> received) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext(path, exchange -> {
-            received.add(Map.of("auth", String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")),
+            received.add(ImmutableMap.of("auth", String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")),
                     "app", String.valueOf(exchange.getRequestHeaders().getFirst("X-App")),
                     "session", String.valueOf(exchange.getRequestHeaders().getFirst("X-Session"))));
             byte[] body = "{\"data\":[{\"id\":\"a\"},{\"id\":\"b\"}]}".getBytes(StandardCharsets.UTF_8);
             exchange.sendResponseHeaders(200, body.length);
-            try (var output = exchange.getResponseBody()) {
+            try (OutputStream output = exchange.getResponseBody()) {
                 output.write(body);
             }
         });

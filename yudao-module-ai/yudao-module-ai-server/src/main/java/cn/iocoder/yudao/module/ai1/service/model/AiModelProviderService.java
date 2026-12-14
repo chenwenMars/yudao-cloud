@@ -6,7 +6,7 @@ import cn.iocoder.yudao.module.ai1.controller.admin.model.vo.provider.AiModelPro
 import cn.iocoder.yudao.module.ai1.controller.admin.model.vo.provider.AiModelProviderPageReqVO;
 import cn.iocoder.yudao.module.ai1.controller.admin.model.vo.provider.AiModelProviderSaveReqVO;
 import cn.iocoder.yudao.module.ai1.dal.dataobject.model.AiModelProviderDO;
-import jakarta.validation.Valid;
+import javax.validation.Valid;
 
 import java.util.Collection;
 import java.util.List;
@@ -105,7 +105,8 @@ public interface AiModelProviderService {
     // ========== 连通测试、远程模型 ==========
 
     /**
-     * 测试供应商连通性：用供应商自己的密钥、地址、Header 创建对话客户端，按 SDK 默认模型真实调用一次
+     * 测试供应商连通性：用供应商自己的密钥、地址、Header 创建对话客户端，真实调用一次。
+     * 优先使用该供应商下启用的对话模型（按排序取第一个），没有时使用 SDK 默认模型
      *
      * @param id 编号
      * @return 测试结果
