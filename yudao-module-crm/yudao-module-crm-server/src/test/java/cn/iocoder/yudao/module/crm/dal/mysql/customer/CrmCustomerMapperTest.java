@@ -100,6 +100,8 @@ public class CrmCustomerMapperTest extends BaseDbUnitTest {
         insertPermission(otherCustomer.getId(), OTHER_USER_ID, CrmPermissionLevelEnum.OWNER);
         // 准备参数
         CrmCustomerPageReqVO reqVO = new CrmCustomerPageReqVO().setSceneType(CrmSceneTypeEnum.INVOLVED.getType());
+        // mock 方法（当前用户不是 CRM 管理员）
+        when(permissionCommonApi.hasAnyRoles(LOGIN_USER_ID, RoleCodeEnum.CRM_ADMIN.getCode())).thenReturn(success(false));
 
         // 调用
         PageResult<CrmCustomerDO> pageResult = customerMapper.selectPage(reqVO, LOGIN_USER_ID);
@@ -203,7 +205,7 @@ public class CrmCustomerMapperTest extends BaseDbUnitTest {
     }
 
     @Test
-    public void testSelectPutPoolRemindCustomerCount() {
+    public void testSelectCountByPutPoolRemind() {
         // 准备参数：30 天未成交掉入公海，提前 2 天提醒
         CrmCustomerPoolConfigDO poolConfig = new CrmCustomerPoolConfigDO().setEnabled(true)
                 .setContactExpireDays(7).setDealExpireDays(30).setNotifyEnabled(true).setNotifyDays(2);
@@ -221,8 +223,8 @@ public class CrmCustomerMapperTest extends BaseDbUnitTest {
                 .setOwnerTime(now.minusDays(29)).setContactLastTime(now.minusDays(1)));
 
         // 调用
-        Long count = customerMapper.selectPutPoolRemindCustomerCount(reqVO, poolConfig, LOGIN_USER_ID);
-        PageResult<CrmCustomerDO> pageResult = customerMapper.selectPutPoolRemindCustomerPage(reqVO, poolConfig, LOGIN_USER_ID);
+        Long count = customerMapper.selectCountByPutPoolRemind(reqVO, poolConfig, LOGIN_USER_ID);
+        PageResult<CrmCustomerDO> pageResult = customerMapper.selectPutPoolRemindPage(reqVO, poolConfig, LOGIN_USER_ID);
         // 断言：数量和分页的条件一致
         assertEquals(1L, count);
         assertEquals(1, pageResult.getTotal());

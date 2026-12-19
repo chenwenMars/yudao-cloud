@@ -238,7 +238,7 @@ public class CrmReceivableServiceImplTest extends BaseMockitoUnitTest {
                 buildReceivable(2L, "200", CrmAuditStatusEnum.PROCESS));
         // mock 方法（回款计划还没有回款；回款编号）
         when(receivablePlanService.getReceivablePlan(PLAN_ID)).thenReturn(new CrmReceivablePlanDO().setId(PLAN_ID).setPeriod(1));
-        when(noRedisDAO.generate(CrmNoRedisDAO.RECEIVABLE_PREFIX)).thenReturn("HK20240101000001");
+        when(noRedisDAO.generate(CrmNoRedisDAO.RECEIVABLE_NO_PREFIX)).thenReturn("HK20240101000001");
         // mock 方法（插入回款时，由数据库生成主键）
         when(receivableMapper.insert(any(CrmReceivableDO.class))).thenAnswer(invocation -> {
             CrmReceivableDO receivable = invocation.getArgument(0);
@@ -421,6 +421,7 @@ public class CrmReceivableServiceImplTest extends BaseMockitoUnitTest {
     }
 
     private void mockCrmAdmin(boolean crmAdmin) {
+        springUtilMockedStatic.when(() -> SpringUtil.getBean(PermissionCommonApi.class)).thenReturn(permissionCommonApi);
         when(permissionCommonApi.hasAnyRoles(LOGIN_USER_ID, RoleCodeEnum.CRM_ADMIN.getCode())).thenReturn(success(crmAdmin));
     }
 

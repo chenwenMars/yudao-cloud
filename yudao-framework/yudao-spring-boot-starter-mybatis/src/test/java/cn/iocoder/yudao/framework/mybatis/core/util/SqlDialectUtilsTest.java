@@ -231,8 +231,8 @@ public class SqlDialectUtilsTest {
                     + " LEFT JOIN crm_contract contract ON contract.customer_id = customer.id"
                     + " GROUP BY customer.owner_user_id";
             assertNotNull(CCJSqlParserUtil.parse(dealCycleSql), dialect + " customerDealCycle");
-            String summarySql = "SELECT (SELECT COUNT(1) FROM ai1_agent) AS agentCount, "
-                    + "(SELECT COUNT(1) FROM ai1_model) AS modelCount " + SqlDialectUtils.fromDual(dialect);
+            String summarySql = "SELECT (SELECT COUNT(1) FROM ai_agent) AS agentCount, "
+                    + "(SELECT COUNT(1) FROM ai_model) AS modelCount " + SqlDialectUtils.fromDual(dialect);
             assertNotNull(CCJSqlParserUtil.parse(summarySql), dialect + " fromDual");
         }
     }
@@ -416,9 +416,9 @@ public class SqlDialectUtilsTest {
         assertEquals("(REGEXP_LIKE(REPLACE(REPLACE(REPLACE(t.label_ids, CHR(9), ' '), CHR(10), ' '), CHR(13), ' '), '"
                         + SqlDialectUtils.H2_LONG_ARRAY_PATTERN + "')"
                         + " AND NOT REGEXP_LIKE(t.label_ids, '" + SqlDialectUtils.LONG_OVERFLOW_PATTERN + "')"
-                        + " AND LOCATE(',' || COALESCE(CAST(CAST({0} AS BIGINT) AS VARCHAR), 'null') || ',',"
-                        + " REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(t.label_ids, CHR(9), ' '), CHR(10), ' '), CHR(13), ' '),"
-                        + " ' ', ''), '[', ','), ']', ',')) > 0)",
+                        + " AND INSTR(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(t.label_ids, CHR(9), ' '), CHR(10), ' '), CHR(13), ' '),"
+                        + " ' ', ''), '[', ','), ']', ','),"
+                        + " ',' || COALESCE(CAST(CAST({0} AS BIGINT) AS VARCHAR), 'null') || ',') > 0)",
                 h2);
         assertFalse(h2.contains(SqlDialectUtils.ORACLE_LONG_ARRAY_PATTERN), h2);
     }
